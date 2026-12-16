@@ -1,0 +1,78 @@
+{
+  "uid": "ccf-control-ferroviario",
+  "title": "Centro de control ferroviario",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "tags": ["ccf"],
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Peticiones HTTP por ruta (req/s)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (route) (rate(ccf_http_requests_total[5m]))", "legendFormat": "{{route}}" }]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Latencia p95 por ruta (s)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, route) (rate(ccf_http_request_seconds_bucket[5m])))", "legendFormat": "{{route}}" }]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Errores HTTP 5xx (req/s)",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(rate(ccf_http_requests_total{status=~\"5..\"}[5m])) or vector(0)", "legendFormat": "5xx" }]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Llamadas a RadarDeTrenes por resultado (req/s)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (result) (rate(ccf_upstream_requests_total[5m]))", "legendFormat": "{{result}}" }]
+    },
+    {
+      "id": 5, "type": "stat", "title": "Trenes en circulación",
+      "gridPos": { "x": 0, "y": 16, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "ccf_trains_in_circulation" }]
+    },
+    {
+      "id": 6, "type": "stat", "title": "Red con retraso severo (%)",
+      "gridPos": { "x": 6, "y": 16, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "ccf_network_delayed_percent" }]
+    },
+    {
+      "id": 7, "type": "stat", "title": "Anomalías activas",
+      "gridPos": { "x": 12, "y": 16, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "ccf_active_anomalies" }]
+    },
+    {
+      "id": 8, "type": "stat", "title": "Antigüedad de la última ingesta (s)",
+      "gridPos": { "x": 18, "y": 16, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "time() - max(ccf_ingest_last_success_timestamp_seconds)" }]
+    },
+    {
+      "id": 9, "type": "timeseries", "title": "Consultas al agente por modo y resultado (req/s)",
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (mode, outcome) (rate(ccf_agent_requests_total[5m]))", "legendFormat": "{{mode}} / {{outcome}}" }]
+    },
+    {
+      "id": 10, "type": "timeseries", "title": "Tokens del modelo acumulados",
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (kind) (ccf_llm_tokens_total)", "legendFormat": "{{kind}}" }]
+    },
+    {
+      "id": 11, "type": "timeseries", "title": "Errores de ingesta (errores/s)",
+      "gridPos": { "x": 0, "y": 29, "w": 24, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (job) (rate(ccf_ingest_errors_total[5m])) or vector(0)", "legendFormat": "errores" }]
+    }
+  ]
+}

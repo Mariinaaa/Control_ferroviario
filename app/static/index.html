@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Centro de control ferroviario</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #faf6ef; color: #4a3f35; }
+    header { background: #d9c3a5; color: #4a3f35; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+    header h1 { font-size: 1.2rem; margin: 0; }
+    main { padding: 16px; display: grid; gap: 16px; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    section { background: #fffdf9; border-radius: 8px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(74,63,53,.08); }
+    h2 { font-size: 1rem; margin: 0 0 10px; }
+    #map { height: 380px; border-radius: 6px; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .kpi { background: #f5ede1; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; }
+    .kpi strong { font-size: 1.4rem; }
+    ul { padding-left: 18px; margin: 0; }
+    li { margin-bottom: 6px; }
+    .alta { color: #d62828; font-weight: 600; }
+    .media { color: #f77f00; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: 4px; border-bottom: 1px solid #eee3d3; }
+    pre { background: #f5ede1; padding: 8px; border-radius: 6px; font-size: .8rem; overflow: auto; max-height: 220px; }
+    form { display: flex; gap: 8px; }
+    input { flex: 1; padding: 8px; border: 1px solid #d6c7b1; border-radius: 6px; background: #fffdf9; }
+    button { padding: 8px 14px; border: 0; border-radius: 6px; background: #a67c5b; color: #fff; cursor: pointer; }
+    button:hover { background: #8f6a4c; }
+    #answer p { margin: 6px 0; white-space: pre-wrap; }
+    .cita { font-size: .85rem; color: #6b5d50; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Centro de control ferroviario</h1>
+    <span id="updated">Cargando…</span>
+  </header>
+  <main>
+    <section>
+      <div class="kpis" id="kpis"></div>
+    </section>
+    <div class="grid">
+      <section>
+        <h2>Mapa de trenes de larga distancia</h2>
+        <div id="map"></div>
+      </section>
+      <section>
+        <h2>Anomalías</h2>
+        <ul id="anomalies"></ul>
+        <h2 style="margin-top:14px">Avisos oficiales</h2>
+        <ul id="alerts"></ul>
+      </section>
+    </div>
+    <div class="grid">
+      <section>
+        <h2>Tablero de salidas</h2>
+        <select id="hub"></select>
+        <table><tbody id="board"></tbody></table>
+      </section>
+      <section>
+        <h2>Monitorización del sistema</h2>
+        <pre id="system"></pre>
+        <a href="/metrics">Métricas Prometheus (/metrics)</a>
+      </section>
+    </div>
+    <section>
+      <h2>Consulta en lenguaje natural</h2>
+      <form id="chat">
+        <input id="question" maxlength="500" required placeholder="Ej.: ¿Cómo está la red? · ¿Qué procedimiento sigo ante una incidencia con viajeros?">
+        <button type="submit">Preguntar</button>
+      </form>
+      <div id="answer"></div>
+    </section>
+  </main>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
