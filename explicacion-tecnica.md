@@ -1,483 +1,203 @@
-# **Explicación técnica del centro de control**
+# Explicación técnica del centro de control ferroviario
 
-<<<<<<< HEAD
-## **1. Qué hace la herramienta**
-Mi proyecto sirve para consultar el estado de los trenes de larga distancia. En un mapa puedo ver dónde están, si llevan retraso y si existe algún problema durante el trayecto.
+## 1. Qué hace la herramienta
 
-También se puede consultar información de estaciones y preguntar al asistente por trenes, rutas (como Madrid-Sevilla) o posibles incidencias.
+### 1.1 Visión general
 
-La idea surgió al conocer Trenes.pro, pero he desarrollado mi propia aplicación. Para obtener los datos utilizo RadarDeTrenes, no Trenes.pro. También he añadido detección de anomalías, avisos, un asistente y herramientas de monitorización.
+Los datos de la red están repartidos: por un lado las posiciones de los trenes, por otro los tableros de salidas de las estaciones y por otro los avisos de incidencias. Mi aplicación los recoge, los limpia, detecta anomalías y los muestra todos en una misma interfaz. La aplicación los junta y los interpreta.
 
-Los procedimientos incluidos son ejemplos para explicar el funcionamiento. No son instrucciones oficiales de Renfe o Adif.
+Describo el sistema en el orden en que lo usa una persona:
 
-El mapa muestra los retrasos mediante colores. El tablero de estaciones solo ofrece salidas, no llegadas. Tampoco consulto directamente las incidencias de Adif: muestro los avisos que recibo de RadarDeTrenes.
+1. Los datos llegan desde RadarDeTrenes y se limpian.
+2. Se guardan en memoria y se registra un resumen en SQLite.
+3. Se analizan las anomalías.
+4. La interfaz web muestra el mapa, los retrasos, las incidencias y las alertas.
+5. El operador puede hacer preguntas en lenguaje natural al agente.
+6. Las métricas se exponen a Prometheus y Grafana.
 
-**Repositorio de GitHub:** [https://github.com/Mariinaaa/Control_ferroviario](https://github.com/Mariinaaa/Control_ferroviario?utm_source=chatgpt.com) (público).
+Lo más urgente era juntar en una sola pantalla lo que estaba repartido entre RadarDeTrenes y los avisos oficiales. Sin eso, para saber qué pasaba en una estación había que abrir varias fuentes a la vez. (confirmar: qué prioridad tuvo realmente y qué quitasteis del alcance inicial, y por qué) 
 
-## **2. Cómo obtengo y guardo los datos**
-La información llega desde la API de RadarDeTrenes, que puedo consultar sin contraseña.
+### 1.2 Datos de entrada
 
-Utilizo tres endpoints:
+Las fuentes son RadarDeTrenes (posiciones, tableros de estación y puntualidad) y los avisos oficiales de incidencias, que RadarDeTrenes publica en `/alerts`. Cada fuente se consulta con su propio intervalo, definido en `app/config.py`:
 
-Endpoint | Información
+| Dato | Endpoint | Intervalo |
+|---|---|---|
+| Trenes de larga distancia | `/fleet?type=ld` | 60 s (`FLEET_POLL_S`) |
+| Tableros de estación | `/stations/{code}/board-renfe` | 120 s (`BOARD_POLL_S`) |
+| Avisos de incidencias | `/alerts` | 300 s (`ALERTS_POLL_S`) |
 
-`/fleet?type=ld` | Trenes de larga distancia
+Antes de usar los datos, `app/data/cleaning.py` hace lo siguiente:
 
-`/stations/{code}/board-renfe` | Horarios y salidas de estaciones
+- Corrige el texto cuando la codificación está rota (latin-1 leído como UTF-8).
+- Descarta los trenes sin identificador o con latitud y longitud no válidas. También descarta los que quedan fuera de un rectángulo que cubre España (latitud 27–44,5; longitud −19–5).
+- Cambia los retrasos negativos por cero.
 
-`/alerts` | Avisos e incidencias de la red
+El cliente HTTP (`app/data/radar_client.py`) vuelve a intentar las peticiones con espera creciente cuando hay errores de conexión, 429, 5xx o una respuesta que no se puede parsear como JSON. Los errores 4xx, como el 403, no se reintentan.
 
-Los datos se actualizan automáticamente: los trenes cada 60 segundos, las estaciones cada 120 y los avisos cada 300.
+### 1.3 Almacenamiento
 
-### **Limpieza de datos**
-Antes de mostrar la información compruebo que sea válida. Corrijo caracteres incorrectos, descarto trenes sin identificador o posición válida y reviso sus coordenadas. Si aparece un retraso negativo, lo cambio por cero.
+- **Memoria** (`app/state.py`): guarda el último estado de trenes, tableros y avisos, y es lo que sirve la API. Al arrancar está vacía hasta que llega la primera ingesta correcta.
+- **SQLite** (`app/data/store.py`, tabla `snapshots`): añade una fila por cada consulta correcta de trenes, con `ts`, `total`, `delayed`, `delayed_pct` y `avg_delay`. Por defecto la base de datos está en `data/historico.db`.
 
-### **Almacenamiento**
-Guardo los datos de dos maneras:
+Ese histórico sirve para calcular la referencia de desviación de la red, que es la mediana de los últimos 50 porcentajes de retraso (`recent_delayed_pct(limit=50)`). Sin esos datos no sabría si un porcentaje concreto es alto o normal para la red.
 
-- **Memoria:** conserva la información más reciente mientras la aplicación está funcionando.
-- **SQLite:** almacena resúmenes para poder consultar información posteriormente.
-No guardo todas las posiciones de los trenes. Al iniciar la aplicación, la memoria está vacía hasta que llegan los primeros datos.
+### 1.4 Detección de anomalías
 
-He elegido SQLite porque es sencilla y no necesita un servidor adicional. Para un proyecto más grande podría utilizar PostgreSQL.
+Las reglas están en `app/analysis/anomalies.py`. Los umbrales se leen de variables de entorno en `app/config.py` (líneas 51–53): `SEVERE_DELAY_MIN`, `CRITICAL_DELAY_MIN` y `CLUSTER_MIN`. La regla de desviación de la red usa valores fijos en el código.
 
-### **¿Por qué RadarDeTrenes?**
-Me proporciona en una sola API las posiciones, las salidas de las estaciones y los avisos. Además, no necesita registro ni credenciales.
+- **Retraso severo y crítico.** Un tren con 15 minutos de retraso o más (`SEVERE_DELAY_MIN`) genera una anomalía. Si llega a 30 minutos (`CRITICAL_DELAY_MIN`), la gravedad es «alta»; si no, es «media».
+- **Propagación.** Si al menos 3 trenes retrasados comparten la misma próxima parada (`CLUSTER_MIN`), se genera una anomalía. Es «alta» si hay al menos el doble de `CLUSTER_MIN` trenes (6 con el valor por defecto) y «media» si no.
+- **Incidencia en estación.** Si hay 3 o más salidas con un retraso de al menos `SEVERE_DELAY_MIN` (15 min) en una estación y hay un aviso oficial cuyo `stopIds` contiene el código de esa estación, se genera una anomalía. Su gravedad es siempre «alta».
+- **Desviación de la red.** Hacen falta al menos 5 muestras históricas. La alerta salta cuando el porcentaje actual de trenes retrasados cumple a la vez que es ≥ 10 % y ≥ 2 veces la mediana. Es decir, el límite es `max(10, 2 × mediana)`. Su gravedad es siempre «alta».
 
-Renfe Data también ofrece datos oficiales, pero tendría que conectar y adaptar varias fuentes. Por eso he preferido RadarDeTrenes. Tampoco utilizo Trenalia, aunque podría añadir otras fuentes en el futuro.
+El servidor calcula las anomalías en Python. El navegador solo las pide a `/api/anomalies` y las pinta.
 
-Si se producen errores de conexión, respuestas 429 o errores 5xx, vuelvo a intentar la petición. También habría que revisar las condiciones de uso y atribución de los datos.
+### 1.5 Agente
 
-## **3. Arquitectura y API**
-La aplicación tiene una tarea en segundo plano que se conecta a RadarDeTrenes, recoge los datos, los comprueba y los guarda.
+El agente (`app/agents/rail_agent.py`) responde preguntas en lenguaje natural:
 
-La web y el asistente utilizan esa información almacenada. No se conectan directamente a RadarDeTrenes.
+- **Planificación.** Puede usar hasta 3 herramientas de una lista cerrada de 5: `estado_red`, `anomalias`, `buscar_tren`, `buscar_ruta` y `buscar_procedimiento`. Si hay un LLM disponible, es él quien elige las herramientas, pero solo puede pedir las de esa lista y con argumentos validados.
+- **Redacción.** El LLM escribe la respuesta final a partir de lo que devuelven las herramientas.
+- **Respaldo por reglas.** Si el LLM no contesta, devuelve JSON no válido o pide una herramienta que no existe, el agente planifica con expresiones regulares y redacta con una plantilla.
+- **Campo `planner`.** La respuesta de `/api/chat` indica qué planificador se usó: `"llm"` o `"reglas"`.
 
-### **Rutas de la API**
-Están definidas en `app/main.py`:
+El agente solo consulta información. No puede dar órdenes sobre señales, agujas ni vías.
 
-Ruta | Función
+### 1.6 Guardrails
 
-`/` | Página principal
+El filtro está en `app/agents/guardrails.py` y se ejecuta antes de que la pregunta llegue al LLM:
 
-`/api/status` | Estado general
+- **Longitud.** Rechaza las preguntas de más de 500 caracteres. El mismo límite está en el modelo `ChatRequest` de `app/main.py`.
+- **Órdenes de actuación.** Rechaza las preguntas que combinan un verbo de actuación (cambiar, modificar, activar, desviar, autorizar, ordenar, detener, paralizar, liberar, forzar, reiniciar, **cerrar**, **abrir** o **habilitar**) con un sustantivo de infraestructura (señal, aguja, enclavamiento, vía, circulación, movimiento, tren, bloqueo o semáforo) a menos de 40 caracteres. Por ejemplo, «cierra la vía de Atocha» se bloquea.
+- **Instrucciones internas.** Rechaza los intentos de ignorar las instrucciones o de sacar el prompt del sistema.
+- **Ámbito.** Rechaza las preguntas que no son de ferrocarril, salvo que contengan una palabra del dominio o una ruta.
 
-`/api/trains` | Trenes y retrasos
+### 1.7 RAG (procedimientos)
 
-`/api/anomalies` | Anomalías detectadas
+- Tengo 7 documentos en `data/procedimientos/`: `comunicacion`, `coordinacion_operadores`, `cortes_servicio`, `incidencias`, `incidencias_multiples_servicios`, `reanudacion_servicio` y `umbrales_retraso`. En el título de cada uno pone que es material ilustrativo, no documentación oficial.
+- `app/rag/knowledge.py` parte cada documento en fragmentos según los encabezados `## `.
+- Los fragmentos se indexan con TF-IDF (`ngram_range=(1,2)`, `sublinear_tf`, sin acentos y con una lista de palabras vacías en español). El título de la sección también entra en el texto indexado.
+- La búsqueda devuelve como máximo 2 fragmentos, con una puntuación mínima de 0,05.
+- Hay dos formatos de cita y conviene no confundirlos. En el texto de la respuesta, la plantilla de respaldo (`_render` en `rail_agent.py`, línea 191) escribe `Según «sección» (fuente):`. Cuando redacta el LLM, la cita depende de lo que pide el prompt del sistema. Aparte, la lista de citas que devuelve `/api/chat` la muestra la interfaz (`app.js`, línea 128) como `Fuentes: sección (fuente)`, solo si la respuesta trae citas. Esas citas salen únicamente de los resultados de `buscar_procedimiento`.
 
-`/api/alerts` | Avisos de la red
+### 1.8 Interfaz
 
-`/api/stations/{code}/board` | Salidas de una estación
+La página (`app/static/index.html` y `app/static/app.js`) muestra:
 
-`/api/system` | Información del sistema
+- **Resumen:** trenes en circulación, trenes con retraso severo, porcentaje de retraso, retraso medio y avisos activos.
+- **Mapa:** Leaflet con teselas de OpenStreetMap. Cada tren se pinta según su retraso.
+- **Retrasos y anomalías:** la lista de anomalías, ordenadas por gravedad, con un máximo de 15.
+- **Incidencias:** los avisos oficiales de RadarDeTrenes, también con un máximo de 15.
+- **Estaciones:** un selector de estación con sus próximas salidas.
+- **Estado del sistema:** los datos de `/api/system`.
+- **Consulta en lenguaje natural:** un formulario que envía la pregunta a `/api/chat`.
+- **Actualización:** `setInterval(refreshAll, 30000)` vuelve a pedir todos los datos cada 30 segundos.
 
-`/api/chat` | Asistente
+### 1.9 Monitorización
 
-`/api/health` | Comprueba si funciona la API
+`app/metrics.py` expone estas métricas en `/metrics`:
 
-`/metrics` | Métricas de funcionamiento
+- **Peticiones HTTP:** `ccf_http_requests_total` y `ccf_http_request_seconds` (latencia), registradas por un middleware.
+- **RadarDeTrenes:** `ccf_upstream_requests_total` por resultado, `ccf_ingest_last_success_timestamp_seconds` e `ccf_ingest_errors_total`.
+- **Red:** `ccf_trains_in_circulation`, `ccf_trains_delayed`, `ccf_network_delayed_percent` y `ccf_active_anomalies`.
+- **Agente:** `ccf_agent_requests_total`.
+- **Modelo:** `ccf_llm_tokens_total`, con las etiquetas `kind=prompt` y `kind=completion`.
 
-Si RadarDeTrenes falla, intento conectarme de nuevo. Mientras tanto, sigo mostrando los últimos datos recibidos, aunque puedan estar desactualizados. Al iniciar la aplicación, los trenes aparecen vacíos hasta recibir información.
+El dashboard `grafana/dashboards/centro_control.json` tiene 11 paneles: peticiones por segundo, latencia p95, errores 5xx, llamadas a RadarDeTrenes, trenes en circulación, porcentaje de retrasos, anomalías activas, antigüedad de la última ingesta, peticiones del agente, tokens del modelo y errores de ingesta.
 
-### **Tecnologías utilizadas**
+## 2. Cómo se ha desarrollado
 
-- **FastAPI:** lo utilizo para crear las rutas de la API y trabajar con datos JSON.
-- **Leaflet y OpenStreetMap:** permiten mostrar los trenes en un mapa interactivo sin tener que desarrollar uno propio.
-- **TF-IDF:** lo utilizo para buscar información en los siete documentos de procedimientos. Es sencillo y funciona sin servicios externos.
-- **Ollama:** permite utilizar un modelo de inteligencia artificial local. También puedo conectar una API externa compatible. Si no hay modelo disponible, el asistente sigue funcionando mediante reglas.
-- **Prometheus y Grafana:** los utilizo para recoger las métricas y mostrarlas en gráficos.
-- **Docker Compose:** permite iniciar la aplicación, Prometheus y Grafana con un solo comando.
-- **pytest y GitHub Actions:** sirven para ejecutar pruebas automáticas y comprobar que la imagen Docker se construye correctamente.
+### 2.1 Decisiones de diseño
 
-## **4. Detección de anomalías**
-La aplicación busca posibles problemas en los trenes, como retrasos importantes o varios trenes afectados por una misma incidencia.
+**Estructura por capas.** Separé el código en `app/data` (fuentes), `app/analysis` (anomalías), `app/agents` (agente, guardrails, LLM y RAG), `app/static` (interfaz) y `app/metrics.py` (métricas). Así cada parte tiene una responsabilidad clara. (confirmar: el motivo real de la separación, por ejemplo si se debió a probar sin red ni LLM, y por qué descartasteis un módulo único) Los tests de `tests/` cubren el agente, el análisis, la API y la limpieza de datos. 
 
-Los valores se pueden modificar mediante estas variables de entorno:
+**Umbrales en variables de entorno.** `SEVERE_DELAY_MIN`, `CRITICAL_DELAY_MIN` y `CLUSTER_MIN` se pueden cambiar sin tocar el código. (confirmar: si fue una decisión vuestra y por qué)
+- **Limitación actual:** los colores del mapa (`colorFor` en `app.js`) siguen fijos en 15 y 30 minutos, así que no leen esas variables.
+- **Alternativa descartada:** fijarlos en el código, que obligaría a modificar y volver a desplegar la aplicación para cambiar un umbral.
 
-- `SEVERE_DELAY_MIN`
-- `CRITICAL_DELAY_MIN`
-- `CLUSTER_MIN`
-Por defecto, considero importante un retraso de 15 minutos, crítico uno de 30 y detecto grupos a partir de 3 trenes. Los colores del mapa siguen utilizando siempre los límites de 15 y 30 minutos.
+**Guardrails antes del LLM.** La pregunta pasa primero por el filtro y solo después llega al modelo. Si fuera al revés, el modelo recibiría la pregunta sin filtrar y una orden de actuación podría llegar a la respuesta antes de que se comprobara. (confirmar: decisión vuestra; si no la tomasteis así, quitar el razonamiento)
 
-### **Tipos de anomalías**
+**LLM opcional con reglas de respaldo.** La aplicación funciona sin modelo, porque el LLM depende de un servicio que puede no estar disponible. La evolución fue esta:
+- Al principio el timeout era fijo, de 20 s. Con Ollama en CPU, una llamada llegaba a superar los 20 s, y el sistema caía a reglas sin avisar.
+- El commit `6b5da72` lo cambió por `LLM_TIMEOUT_S`, que por defecto vale 120 s.
 
-- **Retrasos individuales:** detecta trenes con 15 minutos o más de retraso.
-- **Varios trenes afectados:** busca al menos 3 trenes retrasados con la misma próxima parada.
-- **Problemas en estaciones:** detecta al menos 3 trenes retrasados cuando existe un aviso oficial relacionado.
-- **Desviación de la red:** compara el porcentaje de retrasos actual con la mediana de registros anteriores. Necesita al menos 5 registros y genera una alerta cuando alcanza el 10 % o el doble de la referencia.
+**Planificador.** Al principio usaba una expresión regular (`_plan`). Después lo cambié por un bucle acotado en el que el LLM elige herramientas de una lista permitida, con un máximo de 3 pasos (commit `c85f7a6`, «Mejorado el LLM»).
+- **Limitación de la regex:** solo reconocía las frases que habíamos previsto. Una pregunta con otra forma se quedaba sin herramienta, y añadir una regla nueva cada vez no escalaba.
 
-### **Gravedad**
+### 2.2 Tecnologías elegidas
 
-- **Media:** retrasos de entre 15 y menos de 30 minutos, o entre 3 y 5 trenes afectados.
-- **Alta:** retrasos de 30 minutos o más, 6 o más trenes afectados, desviaciones de la red o incidencias en estaciones.
-Esta parte está implementada en `app/analysis/anomalies.py`.
+**FastAPI** (`app/main.py`). Es un framework web de Python con validación de datos y documentación automática. (confirmar: si comparasteis Flask y Django)
 
-## **5. Agente y medidas de seguridad**
-He incluido un asistente para consultar información sobre trenes, retrasos, anomalías, rutas y procedimientos.
+**SQLite** (tabla `snapshots`, `app/data/store.py`). Es una base de datos en un fichero, sin servidor. Sigo pensando que es la opción adecuada: guardamos una fila por consulta y solo leemos el histórico reciente.
+- **Alternativa:** PostgreSQL (confirmar: si la comparasteis de verdad y por qué la descartasteis; si no, quitar esta línea).
 
-Puede buscar trenes por origen y destino en ambos sentidos, aunque no busca paradas intermedias.
+**RadarDeTrenes** (`app/data/radar_client.py`). Es la fuente que usamos para posiciones, tableros y avisos. Hay que enviar la cabecera `User-Agent` para que algunos endpoints no devuelvan 403 (ver 2.3).
+- **Alternativa:** Renfe Data (confirmar: si la comparasteis de verdad y por qué la descartasteis; si no, quitar esta línea).
 
-### **¿Cómo funciona?**
-Su funcionamiento está en `app/agents/rail_agent.py`.
+**Leaflet y OpenStreetMap** (`app/static/`). Leaflet 1.9.4 es una biblioteca de mapas libre, y OpenStreetMap proporciona las teselas. No hace falta clave de API. (confirmar: si valorasteis un mapa de pago y por qué lo descartasteis)
 
-Cuando tengo un modelo LLM configurado, `_llm_plan` elige qué herramientas utilizar. Puede escoger entre las cinco definidas en `TOOL_DOCS`, ejecutar como máximo tres pasos y utilizar argumentos validados.
+**TF-IDF** (`app/rag/knowledge.py`). Busca por palabras con pesos y no necesita modelos ni servicios externos. (confirmar: con qué preguntas lo probasteis y qué resultado dio; si no lo probasteis, quitar esta frase)
+- **Alternativa:** embeddings (confirmar: si los probasteis; si no, quitar esta línea).
 
-Si el modelo falla, no está configurado o devuelve información incorrecta, entra en funcionamiento `_plan`, que utiliza expresiones regulares para seleccionar las herramientas.
+**LLM local con Ollama y `llama3.2:1b`** (`app/agents/llm.py`, `docker-compose.yml`). Ollama corre en el equipo anfitrión, no dentro de Compose, y los contenedores lo alcanzan en `host.docker.internal:11434`. Elegí un modelo local para que la app funcione sin una API de pago y sin enviar las consultas fuera (confirmar: si fue decisión vuestra y si comparasteis una API externa).
+- **Tamaño:** elegí `llama3.2:1b` porque es el que puede correr en CPU con una latencia que aguanta la interfaz. (confirmar: si probasteis otros modelos de Ollama y qué latencia medisteis) En CPU, cada llamada tarda, y el planificador puede hacer hasta 4 llamadas por pregunta (3 para planificar y 1 para redactar).
 
-El campo `planner` de `/api/chat` indica si se han utilizado `"llm"` o `"reglas"`.
+- Fuera de Docker, `.env.example` usa `gpt-4o-mini` con `LLM_BASE_URL=https://api.openai.com/v1`.
 
-La IA también puede ayudar a redactar las respuestas, pero nunca puede controlar los trenes ni modificar la red ferroviaria.
+**Prometheus y Grafana** (`app/metrics.py`, `grafana/`, `prometheus/prometheus.yml`). Prometheus lee `/metrics` cada 15 s y Grafana muestra esos datos en el dashboard. (confirmar: por qué esta pareja y si comparasteis otras herramientas de monitorización)
 
-### **Seguridad**
-He añadido varias restricciones:
+**Docker Compose** (`docker-compose.yml`). Con `docker compose up --build` se levantan la app, Prometheus (puerto 9090) y Grafana (puerto 3000). (confirmar: si comparasteis Compose con levantar cada servicio a mano)
 
-- Las preguntas no pueden superar los 500 caracteres.
-- No se permiten órdenes para cambiar señales o vías.
-- Se bloquean intentos de modificar las instrucciones o acceder a información interna.
-- Solo responde a cuestiones relacionadas con el ámbito ferroviario.
+**pytest** (`tests/`, `pytest.ini`). Ejecuta 22 pruebas repartidas en 4 ficheros: `test_agent.py`, `test_analysis.py`, `test_api.py` y `test_cleaning.py`.
+- **Alternativa:** `unittest` (confirmar: si la comparasteis de verdad y por qué elegisteis pytest; si no, quitar esta línea).
 
-## **6. Búsqueda de procedimientos (RAG)**
-He incorporado un buscador que permite al asistente consultar documentos del proyecto y responder preguntas sobre procedimientos ferroviarios.
+**GitHub Actions** (`.github/workflows/ci.yml`). Es opcional. El workflow ejecuta `pytest -q` con Python 3.12 y después construye la imagen Docker.
 
-Utilizo 7 documentos guardados en `data/procedimientos/`.
+### 2.3 Dificultades encontradas
 
-Cuando recibe una pregunta, divide los documentos en apartados y busca los que más se parecen a ella. Selecciona como máximo los 2 resultados más relevantes e indica el documento y el apartado de donde procede la información.
+**1. RadarDeTrenes devolvía 403** (confirmar que lo vivisteis) 
+- **Síntoma:** las peticiones fallaban desde la aplicación.
+- **Causa:** faltaba la cabecera `User-Agent`. El docstring de `radar_client.py` lo menciona.
+- **Solución:** añadir la cabecera. La variable `RADAR_USER_AGENT` se lee en `app/config.py`, con el valor por defecto `CentroControlFerroviario/1.0 (educativo)`, y `app/data/radar_client.py` la envía en las cabeceras.
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-Así puedo consultar los procedimientos y conocer la fuente de las respuestas.
+**2. El LLM tardaba más de 20 s en CPU**
+- **Síntoma:** la aplicación mostraba respuestas de reglas sin que nadie las pidiera (confirmar si lo visteis así).
+- **Causa:** el timeout estaba fijo en 20 s.
+- **Solución:** `LLM_TIMEOUT_S`, con 120 s por defecto (commit `6b5da72`, `app/config.py`).
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-Estos documentos son ejemplos orientativos, no documentación oficial de Renfe o Adif.
+**3. Un proceso uvicorn antiguo ocupaba el puerto 8000** (confirmar que lo vivisteis) 
+- **Síntoma:** Docker no respondía en ese puerto.
+- **Causa:** seguía activo un proceso de una sesión anterior.
+- **Solución:** detenerlo. En Windows se comprueba con la conexión al puerto.
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-## **7. Interfaz web**
-He creado una página web desde la que se puede consultar toda la información.
+**4. «Cierra la vía de Atocha» no se bloqueaba**
+- **Síntoma:** la pregunta «cierra la vía de Atocha» no se bloqueaba (confirmar).
+- **Causa:** el guardrail no incluía los verbos «cerrar» ni «abrir».
+- **Solución:** ampliar la lista en `app/agents/guardrails.py`.
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-Incluye estos apartados:
+**5. El planificador por regex no podía razonar sobre preguntas nuevas**
+- **Síntoma:** (confirmar qué visteis con el planificador por regex).
+- **Solución:** bucle con LLM y lista permitida de herramientas, con validación de argumentos y respaldo por reglas (commit `c85f7a6`, `app/agents/rail_agent.py`).
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-- **Resumen general:** muestra el estado de los trenes, retrasos y avisos.
-- **Mapa:** permite ver la ubicación de los trenes.
-- **Anomalías y avisos:** muestra los problemas detectados.
-- **Estaciones:** permite consultar las próximas salidas.
-- **Estado del sistema:** indica si la aplicación funciona correctamente.
-- **Asistente:** permite realizar preguntas sobre los trenes.
-La página intenta actualizar los datos cada 30 segundos.
+**6. Git: rama `master` en el remoto** (confirmar si fue un problema vuestro; si no, quitar esta dificultad)
+- **Síntoma:** al subir el repositorio se creó una rama `master` en el remoto que no tenía la historia de `main`.
+- **Solución:** borrar esa rama. No se forzó ningún cambio en `main`.
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-### **Mapa y colores**
-Utilizo OpenStreetMap para representar los trenes. Los colores indican el retraso:
+**7. Configuración de pytest**
+- **Síntoma:** (confirmar qué síntoma tuvisteis y en qué commit se añadió `pythonpath`).
+- **Solución:** `pythonpath = .` y `testpaths = tests` en `pytest.ini`. El fichero está en el repositorio entregado.
+- **Detección y tiempos:** (confirmar: quién lo vio, cuánto tardasteis en encontrar la causa y qué probasteis antes)
 
-- **Verde azulado:** menos de 15 minutos.
-- **Naranja:** entre 15 y menos de 30 minutos.
-- **Rojo:** 30 minutos o más.
-Las anomalías también aparecen en naranja o rojo dependiendo de su gravedad.
+## 3. Entrega y estado del código
 
-### **Avisos y estaciones**
-Si no hay un tablero disponible para una estación, el servidor devuelve un error 404 y aparece el mensaje «Sin datos de esta estación todavía.».
-
-También se muestra ese mensaje si ocurre otro error durante la consulta. Si la consulta funciona pero no hay salidas, aparece la tabla vacía con sus encabezados.
-
-## **8. Métricas y Grafana**
-Para controlar el funcionamiento del proyecto utilizo **Prometheus y Grafana**.
-
-Registro dos grupos de datos:
-
-- **Aplicación:** peticiones recibidas, latencia HTTP (`ccf_http_request_seconds`), errores, conexiones con RadarDeTrenes, consultas al asistente y uso de IA.
-- **Trenes:** número de trenes en circulación, retrasos, porcentaje de retrasos y anomalías.
-También cuento los tokens utilizados por la inteligencia artificial. El contador es acumulativo y solo permanece a cero si no se ha realizado ninguna llamada correcta al modelo desde que arrancó la aplicación.
-
-### **Dashboard de Grafana**
-El panel está configurado en `grafana/dashboards/centro_control.json` y contiene 11 gráficos.
-
-Docker Compose configura la conexión con Prometheus y carga el panel automáticamente. Algunos gráficos muestran cero cuando todavía no hay datos, para evitar que aparezcan vacíos.
-
-## **9. Docker, pruebas y comprobaciones**
-Utilizo Docker para iniciar todos los servicios del proyecto.
-
-Con este comando:
-
-```
-docker compose up --build
-```
-
-Se inician tres servicios:
-
-- **Aplicación:** ejecuta mi herramienta.
-- **Prometheus:** recoge las métricas.
-- **Grafana:** muestra los datos mediante gráficos.
-También puedo conectar Ollama para utilizar inteligencia artificial. En Docker Compose se utiliza `llama3.2:1b` por defecto y, fuera de Docker, `gpt-4o-mini`. Ambos se pueden cambiar mediante `LLM_MODEL`.
-
-### **Pruebas automáticas**
-Utilizo GitHub Actions para comprobar los cambios del código. Primero ejecuta las pruebas con Python 3.12 y después comprueba que la imagen Docker se construye correctamente.
-
-Los resultados se pueden consultar en la pestaña **Actions** de GitHub.
-
-### **Pruebas del proyecto**
-Actualmente tengo 22 pruebas automáticas:
-
-- **8 pruebas:** asistente y seguridad.
-- **4 pruebas:** detección de anomalías.
-- **6 pruebas:** API, chat y métricas.
-- **4 pruebas:** limpieza de datos.
-
-## **10. Incidencias y decisiones de diseño**
-Durante el desarrollo me encontré con varios problemas que tuve que solucionar.
-
-### **Problemas encontrados**
-
-- **Conexión con RadarDeTrenes:** al principio recibía errores 403 porque la API no identificaba correctamente mi aplicación. Lo solucioné configurando la cabecera `User-Agent`.
-- **Configuración de las pruebas:** añadí `pythonpath = .` en `pytest.ini` para que Python encuentre los módulos. No pude consultar el registro de la primera ejecución de GitHub Actions, por lo que desconozco el error exacto.
-- **Tiempo de respuesta:** Ollama puede tardar bastante utilizando la CPU. Por eso existe `LLM_TIMEOUT_S`, cuyo valor predeterminado es de 120 segundos. Si falla, el asistente puede recurrir a las reglas.
-- **Selección de herramientas:** antes se utilizaban únicamente reglas. Ahora también puede decidir el modelo entre herramientas permitidas, con un máximo de tres pasos.
-- **Seguridad:** como una orden puede escribirse de muchas maneras, sigo necesitando probar los filtros con distintas expresiones.
-- **Puerto ocupado:** si el puerto 8000 está siendo utilizado, debo liberarlo o configurar otro antes de iniciar la aplicación.
-
-### **Decisiones de diseño**
-
-- **Almacenamiento:** he decidido guardar los datos actuales en memoria y los resúmenes en SQLite para poder consultar información anterior.
-- **Búsqueda de procedimientos:** el sistema muestra de qué documento obtiene la información, aunque puede tener dificultades si se utilizan palabras diferentes a las originales.
-- **Instalación:** he elegido Docker Compose porque permite iniciar la aplicación, Prometheus y Grafana juntos sin configurarlos por separado.
-
-### **Infraestructura como código (IaC)**
-No he utilizado herramientas específicas como Terraform o Ansible. Docker Compose me permite iniciar los servicios, pero no he desarrollado una solución completa de infraestructura como código.
-
-Con esta configuración puedo arrancar todo el proyecto y seguir consultando los últimos datos recibidos aunque RadarDeTrenes deje de responder temporalmente.
-=======
-El mapa representa los retrasos con colores. La aplicación no tiene un tablero de llegadas con demoras, porque el de estaciones solo muestra salidas. Tampoco consultamos por separado una fuente de incidencias de Adif: los avisos que se muestran son los que recibimos de RadarDeTrenes.
- 
-**Repositorio de GitHub:** https://github.com/Mariinaaa/Control_ferroviario (público).
- 
-## 2. Cómo se obtienen, limpian y guardan los datos
- 
-Los datos de los trenes llegan desde RadarDeTrenes. Nos conectamos a su página de datos (API) sin necesidad de contraseña.
- 
-De esa API sacamos tres tipos de información:
- 
-| Endpoint | Información que obtiene |
-|---|---|
-| `/fleet?type=ld` | Información de los trenes de larga distancia |
-| `/stations/{code}/board-renfe` | Horarios y salidas de los trenes de una estación |
-| `/alerts` | Avisos y problemas que hay en la red ferroviaria |
- 
-La aplicación actualiza los datos sola. Los trenes se refrescan cada 60 segundos, las estaciones cada 120 y los avisos cada 300.
- 
-**Limpieza de los datos:**
- 
-Antes de mostrar nada, revisamos los datos para evitar errores.
- 
-Algunos textos llegan con letras o símbolos mal codificados, así que los corregimos. Los trenes que no tienen identificador o cuya ubicación no es válida se descartan. También comprobamos que las coordenadas caigan dentro de una zona geográfica aproximada. Si un tren aparece con un retraso negativo, lo ponemos a cero.
- 
-Gracias a esto no llega a la pantalla, por ejemplo, un tren sin ubicación válida.
- 
-**Cómo se guarda la información:**
- 
-Usamos dos formas de guardar los datos. La primera es la memoria: mientras la aplicación está en marcha, ahí se guarda lo más reciente de trenes, estaciones y avisos. La segunda es una base de datos SQLite, donde se almacenan resúmenes que podemos consultar más adelante.
- 
-La base de datos no guarda todas las posiciones de los trenes, solo resúmenes. Y cuando arrancamos la aplicación, la memoria empieza vacía y se va llenando con los primeros datos que llegan.
- 
-Elegimos SQLite porque guarda la información en un archivo y no hace falta instalar ningún servidor de base de datos. Para un proyecto de este tamaño nos pareció la opción más sencilla. Si la aplicación creciera mucho, habría que plantearse PostgreSQL.
- 
-**¿Por qué se utiliza RadarDeTrenes?**
- 
-Nos decantamos por RadarDeTrenes porque tiene en una sola API todo lo que necesitábamos: posiciones de trenes, tableros de estaciones y avisos. Además, se puede usar sin clave ni registro.
- 
-Renfe Data también publica datos abiertos oficiales, pero para usarlos habría que conectar y adaptar varios conjuntos de datos distintos. Para simplificar esa parte, preferimos RadarDeTrenes.
-
-Tampoco consultamos Trenalia. Hemos concentrado la integración en RadarDeTrenes para sacar posiciones, salidas y avisos desde una única fuente. Añadir otras fuentes queda como posible ampliación.
- 
-Para no hacer peticiones innecesarias, la aplicación respeta los intervalos de actualización indicados y vuelve a intentar la consulta si hay errores de conexión, respuestas 429 o errores 5xx. Antes de reutilizar estos datos, habría que revisar las condiciones de uso y atribución de RadarDeTrenes y de las fuentes originales.
- 
-## 3. Cómo está organizada la herramienta y cómo funciona su API
- 
-La aplicación tiene una tarea que corre en segundo plano. Se conecta a RadarDeTrenes, recoge los datos, los revisa y los guarda para usarlos después.
- 
-La página web y el asistente no se conectan directamente a RadarDeTrenes. Leen la información que ya está guardada en la propia aplicación.
- 
-**Rutas de la API:**
- 
-Las rutas que dan acceso a cada función están definidas en `app/main.py`:
- 
-| Ruta | Para qué sirve |
-|---|---|
-| `/` | Muestra la página principal |
-| `/api/status` | Muestra el estado general de la aplicación |
-| `/api/trains` | Muestra los trenes y sus retrasos |
-| `/api/anomalies` | Muestra los posibles problemas detectados |
-| `/api/alerts` | Muestra los avisos de la red |
-| `/api/stations/{code}/board` | Muestra las salidas de una estación |
-| `/api/system` | Muestra información del funcionamiento de la aplicación |
-| `/api/chat` | Permite hacer preguntas al asistente |
-| `/api/health` | Comprueba si la API funciona |
-| `/metrics` | Muestra datos para controlar el funcionamiento |
- 
-Si RadarDeTrenes no responde, la aplicación lo intenta de nuevo cuando hay errores de conexión, respuestas 429 o errores del servidor 5xx. Mientras tanto, seguimos enseñando los últimos datos recibidos, aunque ya no estén al día.
- 
-Si la aplicación acaba de arrancar y todavía no ha recibido datos nuevos, la información de los trenes aparece vacía.
- 
-### Tecnologías utilizadas
- 
-- **FastAPI:** crea la API que usa la página y el asistente. Nos permite definir las rutas y trabajar con JSON de forma sencilla. Podríamos usar Flask, pero necesitaríamos adaptar la API.
-- **Leaflet y OpenStreetMap:** muestran los trenes en un mapa interactivo sin tener que hacerlo desde cero. Otra opción sería Google Maps, teniendo en cuenta sus condiciones y posibles costes. Sin el mapa, los datos se consultarían principalmente en tablas.
-- **TF-IDF:** busca en los siete documentos de procedimientos. Es sencillo para una colección pequeña y funciona sin modelos de embeddings. Estos podrían reconocer mejor palabras distintas, pero añadirían complejidad. Sin el buscador, el asistente no podría recuperar y citar los fragmentos de la misma manera.
-- **Ollama:** permite usar un modelo local para elegir herramientas y redactar respuestas. También se puede conectar una API externa compatible, aunque dependeríamos de otro servicio y de sus posibles costes. Sin modelo, el asistente sigue funcionando con reglas, pero es menos flexible. En CPU, Ollama puede tardar en responder.
-- **Prometheus y Grafana:** recogen y muestran métricas de la aplicación y los trenes. Podríamos revisar solo los registros, pero sería más difícil ver cómo evolucionan los datos. Sin ellos tendríamos menos información sobre el funcionamiento del sistema.
-- **Docker Compose:** arranca la aplicación, Prometheus y Grafana juntos. También se pueden instalar por separado, pero hay que configurarlos y conectarlos manualmente.
-- **pytest y GitHub Actions:** pytest comprueba partes de la aplicación y el workflow está configurado para ejecutar las pruebas y construir la imagen Docker. Sin ellos habría que hacer más comprobaciones a mano.
- 
-## 4. Detección de anomalías
- 
-La aplicación intenta detectar posibles problemas en trenes y estaciones, como retrasos importantes o varios trenes afectados por la misma incidencia.
- 
-Los umbrales se pueden cambiar con las variables de entorno `SEVERE_DELAY_MIN`, `CRITICAL_DELAY_MIN` y `CLUSTER_MIN`. Si no se tocan, se usan estos valores: retraso importante a partir de 15 minutos, retraso crítico a partir de 30 y grupo de trenes afectados con al menos 3 trenes. Ojo con esto: los colores del mapa no cambian con estas variables, porque siempre usan los límites fijos de 15 y 30 minutos.
- 
-**¿Qué problemas puede detectar?**
- 
-Con los valores predeterminados, la aplicación detecta cuatro tipos de anomalías:
- 
-- **Retrasos individuales:** marca los trenes que llevan 15 minutos o más de retraso. Si llegan a 30, el problema pasa a considerarse más grave.
-- **Varios trenes afectados:** detecta posibles problemas comunes cuando al menos 3 trenes retrasados tienen la misma próxima parada.
-- **Problemas en estaciones:** salta una incidencia cuando hay al menos 3 trenes retrasados en una estación y existe un aviso oficial relacionado.
-- **Desviación de la red:** compara el porcentaje actual de trenes retrasados con la mediana de los registros anteriores. Necesita al menos 5 registros y genera una alerta cuando el porcentaje llega tanto al 10 % como al doble de la referencia.
- 
-**Gravedad con los valores predeterminados:**
- 
-- **Gravedad media:** cuando un tren tiene entre 15 y menos de 30 minutos de retraso, o cuando entre 3 y 5 trenes se ven afectados por el mismo problema.
-- **Gravedad alta:** cuando un tren tiene 30 minutos o más de retraso, cuando 6 o más trenes se ven afectados por el mismo problema, o cuando se detecta una desviación de la red o una incidencia de estación.
- 
-La lógica de esta función está en `app/analysis/anomalies.py`.
- 
-## 5. Agente y medidas de seguridad
- 
-La aplicación incluye un asistente para hacer preguntas sobre el estado de los trenes y de la red ferroviaria.
- 
-El asistente puede consultar el estado de los trenes y las anomalías, buscar un tren concreto, buscar trenes según el origen y el destino del trayecto y consultar los procedimientos incluidos en el proyecto. La búsqueda de rutas funciona en los dos sentidos, pero no tiene en cuenta las paradas intermedias.
- 
-**¿Cómo funciona el asistente?**
-
-El funcionamiento está en `app/agents/rail_agent.py`. Cuando hay un modelo LLM configurado, `_llm_plan` decide qué herramientas consultar. Solo puede escoger entre las cinco definidas en `TOOL_DOCS`, ejecutar como máximo tres pasos y recibir argumentos validados. La respuesta de `/api/chat` incluye `planner: "llm"` o `planner: "reglas"` para indicar quién tomó esa decisión.
- 
-Si el LLM no está configurado, falla, devuelve JSON no válido o pide una herramienta o argumento inválido, `_plan` selecciona las herramientas con expresiones regulares y es el plan de respaldo. El LLM se puede usar también para redactar la respuesta final, pero el agente nunca ejecuta operaciones sobre la red ni controla trenes.
- 
-**Medidas de seguridad:**
- 
-Hemos añadido varias medidas para evitar usos incorrectos:
- 
-- No se aceptan preguntas de más de 500 caracteres.
-- No se admiten órdenes para modificar el funcionamiento de los trenes, como cambiar señales o vías.
-- Se bloquean las preguntas que intentan cambiar las instrucciones del asistente o acceder a información interna.
-- Solo se responde a preguntas relacionadas con el ámbito ferroviario.
- 
-## 6. Búsqueda de procedimientos (RAG)
- 
-Para responder preguntas sobre procedimientos ferroviarios, hemos montado un sistema que busca información dentro de los documentos del proyecto.
- 
-Este sistema usa 7 documentos guardados en la carpeta `data/procedimientos/`.
- 
-**¿Cómo funciona?**
- 
-- Lee los 7 documentos y los divide en apartados pequeños para que la búsqueda sea más precisa.
-- Cuando el usuario hace una pregunta, busca los apartados que más se parecen a ella.
-- Se queda como máximo con los 2 resultados más relacionados.
-- Muestra el nombre del documento y el apartado de donde ha salido la información.
- 
-El asistente usa esos fragmentos para contestar y, al mismo tiempo, enseña de dónde procede lo que dice.
- 
-Estos procedimientos son ejemplos orientativos y no documentos oficiales de Renfe o Adif.
- 
-## 7. Interfaz web
- 
-La aplicación tiene una página web donde se puede consultar toda la información de los trenes de forma sencilla.
- 
-En la página se encuentran:
- 
-- **Resumen general:** datos sobre los trenes, los retrasos y los avisos.
-- **Mapa:** dónde están los trenes en cada momento.
-- **Anomalías y avisos:** los problemas detectados y los avisos oficiales.
-- **Estaciones:** se elige una estación y se consultan sus próximas salidas.
-- **Estado del sistema:** indica si la aplicación funciona correctamente.
-- **Asistente:** para hacer preguntas sobre los trenes y consultar información.
- 
-La página toma los datos de la propia aplicación y trata de actualizarlos sola cada 30 segundos.
- 
-**Mapa y colores:**
- 
-El mapa usa OpenStreetMap para situar los trenes. Cada tren se pinta de un color según su retraso: **verde azulado** si lleva menos de 15 minutos, **naranja** si va entre 15 y menos de 30 minutos y **rojo** si acumula 30 minutos o más.
- 
-Así se ve de un vistazo qué trenes van más retrasados.
- 
-**Avisos y estaciones:**
- 
-Las anomalías también se marcan con colores según su gravedad: **rojo** para los problemas graves y **naranja** para los de gravedad media.
- 
-Si el servidor no tiene tablero para una estación, responde con un error 404 y la página muestra el mensaje «Sin datos de esta estación todavía.». Ese mismo mensaje aparece ante cualquier otro error de consulta. Y si la consulta funciona pero no hay salidas registradas, la tabla se muestra con sus encabezados, pero sin filas.
- 
-## 8. Métricas y Grafana
- 
-Para controlar el funcionamiento de la aplicación y ver sus datos en gráficos usamos **Prometheus y Grafana**.
- 
-**¿Qué información controlamos?**
- 
-Recogemos dos tipos de datos:
- 
-- **Funcionamiento de la aplicación:** número de peticiones, latencia HTTP por ruta (`ccf_http_request_seconds`), errores, conexiones con RadarDeTrenes, consultas al asistente y uso de la inteligencia artificial.
-- **Estado de los trenes:** número de trenes en circulación, trenes con retraso, porcentaje de retrasos y anomalías detectadas.
- 
-> También controlamos el uso de la IA con un contador de tokens. Si no se usa el modelo, no se suman tokens nuevos. Es un contador acumulado, así que solo se queda en cero si desde que arrancó la aplicación no ha habido ninguna llamada correcta al modelo.
- 
-**Dashboard de Grafana:**
- 
-El archivo `grafana/dashboards/centro_control.json` contiene la configuración de un panel de Grafana con 11 gráficos que muestran toda esta información.
- 
-Docker Compose conecta Prometheus automáticamente y carga el panel de Grafana, así que no hay que configurarlo a mano. Además, algunos gráficos muestran un cero cuando todavía no hay datos, para que no aparezcan vacíos.
- 
-## 9. Docker, pruebas y comprobaciones
- 
-Usamos Docker para arrancar y ejecutar las distintas partes del proyecto sin complicaciones.
- 
-Al ejecutar `docker compose up --build` se inician tres servicios:
- 
-- **Aplicación:** donde corre la herramienta.
-- **Prometheus:** recoge los datos sobre el funcionamiento.
-- **Grafana:** muestra esos datos en gráficos.
- 
-La aplicación también se puede conectar con Ollama para usar inteligencia artificial. Para eso hay que configurar la dirección de conexión. Dentro de Docker Compose, el modelo por defecto es `llama3.2:1b`; fuera de Docker, la configuración usa `gpt-4o-mini`. En ambos casos se puede cambiar con `LLM_MODEL`.
- 
-**Pruebas automáticas:**
- 
-Usamos GitHub Actions para que cada cambio en el código o cada nuevo envío se compruebe solo. Primero ejecuta las pruebas con Python 3.12 y, después, comprueba que la imagen de Docker se puede construir.
- 
-Los resultados se pueden ver en la pestaña Actions de GitHub.
- 
-**Pruebas del proyecto:**
- 
-El proyecto tiene 22 pruebas automáticas que cubren distintas partes de la herramienta:
- 
-- **8 pruebas:** comprueban el funcionamiento del asistente y sus medidas de seguridad.
-- **4 pruebas:** comprueban la detección de anomalías.
-- **6 pruebas:** comprueban las rutas de la API, el chat y las métricas.
-- **4 pruebas:** comprueban que los datos se limpian correctamente.
- 
-## 10. Incidencias y decisiones de diseño
- 
-Durante el desarrollo nos encontramos con algunos problemas que tuvimos que resolver.
- 
-**Problemas encontrados:**
- 
-- **Conexión con RadarDeTrenes:** al principio, la API devolvía un error 403 porque no identificaba bien a la aplicación. Lo solucionamos configurando una cabecera `User-Agent`, que sirve para identificar al cliente que hace las peticiones.
-- **Configuración de las pruebas:** en `pytest.ini` añadimos `pythonpath = .` para que Python encuentre los módulos del proyecto al lanzar las pruebas. No hemos podido consultar el registro de la primera ejecución de GitHub Actions, así que no podemos precisar cuál fue el error.
-- **Tiempo de respuesta del modelo:** Ollama puede tardar en CPU. Por eso se puede ajustar `LLM_TIMEOUT_S`, que por defecto es de 120 segundos. Si el modelo falla, el asistente puede recurrir a las reglas.
-- **Selección de herramientas:** antes el asistente elegía las herramientas mediante reglas. Ahora el modelo también puede elegirlas de una lista permitida, con un máximo de tres pasos. Si falla, se usan las reglas.
-- **Seguridad:** una misma orden se puede escribir de muchas formas. Los filtros intentan bloquear peticiones para actuar sobre la red, pero conviene seguir probándolos con distintas expresiones.
-- **Puerto ocupado:** si el puerto 8000 ya está en uso, hay que liberar el puerto o configurar otro antes de arrancar la aplicación.
- 
-**Decisiones de diseño:**
- 
-Durante el desarrollo tomamos varias decisiones para que la herramienta funcionara mejor:
- 
-- **Guardar los datos de dos formas:** lo actual de los trenes vive en la memoria de la aplicación, mientras que los resúmenes se guardan en SQLite para poder consultar datos anteriores.
-- **Búsqueda de procedimientos:** la aplicación busca en los documentos del proyecto y muestra de qué documento y apartado sale cada resultado. Eso sí, si el usuario emplea palabras distintas a las de los documentos, puede costarle encontrar lo que busca.
-- **Facilidad de instalación:** usamos Docker Compose para levantar la aplicación, Prometheus y Grafana a la vez, sin tener que configurar cada servicio por separado.
- 
-**Infraestructura como código (IaC):**
- 
-El proyecto no usa herramientas específicas de infraestructura como código, como Terraform o Ansible. Docker Compose se encarga de arrancar los servicios, pero no hemos desarrollado una configuración completa de infraestructura con herramientas de IaC.
- 
-Con esta configuración, los servicios arrancan juntos y se pueden consultar los últimos datos recibidos aunque la conexión con RadarDeTrenes falle temporalmente.
->>>>>>> 6b9d41554637f6d639c6b8a2c41dd50aa621794c
+- **Repositorio.** El proyecto entregado es `https://github.com/Mariinaaa/Control_ferroviario`. Su rama `main` incluye el planificador con LLM (commit `c85f7a6`) y los guardrails de «cerrar» y «abrir».
+- **Dónde se procesa.** Las anomalías se calculan en el servidor: `ingest.py` llama a `detect` y `/api/anomalies` las sirve. `app.js` solo las pide y las pinta.
+- **CI.** El workflow de GitHub Actions del commit `fc14282` terminó con éxito. Si se sube un commit nuevo, hay que volver a comprobarlo.
+- **Número de pruebas.** Ejecuté `python -m pytest -q` en la copia local del proyecto y pasaron las 22 pruebas (4,13 s).
