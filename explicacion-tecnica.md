@@ -10,7 +10,7 @@ La idea de partida viene de Trenes.pro, que muestra la situación de los trenes 
 
 El mapa representa los retrasos con colores. La aplicación no tiene un tablero de llegadas con demoras, porque el de estaciones solo muestra salidas. Tampoco consultamos por separado una fuente de incidencias de Adif: los avisos que se muestran son los que recibimos de RadarDeTrenes.
  
-**Repositorio de GitHub:** https://github.com/Mariinaaa/centro-control-ferroviario (público).
+**Repositorio de GitHub:** https://github.com/Mariinaaa/Control_ferroviario (público).
  
 ## 2. Cómo se obtienen, limpian y guardan los datos
  
@@ -81,14 +81,7 @@ Si la aplicación acaba de arrancar y todavía no ha recibido datos nuevos, la i
  
 ### Tecnologías utilizadas
  
-- **Python:** es el lenguaje principal del proyecto. Lo usamos para obtener y procesar los datos, servir la API y ejecutar el asistente, y nos permite juntar todas estas tareas con las bibliotecas que necesitábamos.
-- **FastAPI:** lo usamos para crear las rutas de acceso a la información. Lo elegimos porque funciona con Python, valida los datos que recibe y hace bastante sencillo montar la API.
-- **Leaflet:** muestra los trenes sobre un mapa de OpenStreetMap. Es fácil de usar y nos ahorró tener que construir un sistema de mapas propio.
-- **TF-IDF:** sirve para buscar en los documentos del proyecto los textos más relacionados con cada pregunta. Lo escogimos porque funciona en local y no depende de ningún servicio externo.
-- **Cliente compatible con OpenAI y Ollama:** el cliente HTTP de `app/agents/llm.py` permite conectar el asistente con una API de modelos compatible, como Ollama. Así se puede usar un modelo local para redactar las respuestas. Por defecto, el cliente tiene un tiempo de espera de 120 segundos. Si falla, el asistente recurre a sus reglas.
-- **Prometheus y Grafana:** nos sirven para controlar cómo funciona la aplicación y verlo en gráficos. Los elegimos porque trabajan muy bien juntos y permiten localizar errores de un vistazo.
-- **Docker y Docker Compose:** Docker mete la aplicación en un contenedor, y Compose define la aplicación, Prometheus y Grafana como servicios. Gracias a eso, los tres arrancan con un solo comando y su configuración queda guardada en el propio proyecto.
-- **pytest y GitHub Actions:** pytest ejecuta las pruebas automáticas. GitHub Actions las lanza en cada `push` o solicitud de extracción, y después comprueba que la imagen Docker se construye bien. Así detectamos errores y verificamos la imagen sin tener que hacerlo a mano.
+Usamos **Python y FastAPI** para procesar los datos y servir la API, **Leaflet y OpenStreetMap** para el mapa, y **TF-IDF** para recuperar procedimientos en local. El asistente puede usar un modelo compatible con APIs de OpenAI, incluyendo Ollama. Para monitorización usamos Prometheus y Grafana, y Docker Compose reúne todos los servicios. Las pruebas con pytest se ejecutan en GitHub Actions, que también comprueba la construcción de la imagen Docker.
  
 ## 4. Detección de anomalías
  
@@ -120,11 +113,9 @@ El asistente puede consultar el estado de los trenes y las anomalías, buscar un
  
 **¿Cómo funciona el asistente?**
 
-El asistente elige qué información consultar a partir de unas reglas basadas en patrones de texto. Si la pregunta no encaja con ninguno de esos patrones, se usa por defecto la herramienta que consulta el estado de la red.
+El funcionamiento está en `app/agents/rail_agent.py`. Cuando hay un modelo LLM configurado, `_llm_plan` decide qué herramientas consultar. Solo puede escoger entre las cinco definidas en `TOOL_DOCS`, ejecutar como máximo tres pasos y recibir argumentos validados. La respuesta de `/api/chat` incluye `planner: "llm"` o `planner: "reglas"` para indicar quién tomó esa decisión.
  
-Cuando está conectado a un modelo de inteligencia artificial, el modelo ayuda a redactar la respuesta con la información que ya se ha obtenido. Si la IA falla, el asistente puede contestar igualmente con sus propias reglas.
- 
-Las reglas son las que deciden qué herramientas se pueden usar. La IA ayuda a explicar los resultados, pero no decide qué operaciones se hacen.
+Si el LLM no está configurado, falla, devuelve JSON no válido o pide una herramienta o argumento inválido, `_plan` selecciona las herramientas con expresiones regulares y es el plan de respaldo. El LLM se puede usar también para redactar la respuesta final, pero el agente nunca ejecuta operaciones sobre la red ni controla trenes.
  
 **Medidas de seguridad:**
  
@@ -134,8 +125,6 @@ Hemos añadido varias medidas para evitar usos incorrectos:
 - No se admiten órdenes para modificar el funcionamiento de los trenes, como cambiar señales o vías.
 - Se bloquean las preguntas que intentan cambiar las instrucciones del asistente o acceder a información interna.
 - Solo se responde a preguntas relacionadas con el ámbito ferroviario.
- 
-Y si la conexión con la inteligencia artificial falla o tarda demasiado, la aplicación responde con su sistema de reglas.
  
 ## 6. Búsqueda de procedimientos (RAG)
  
@@ -220,9 +209,9 @@ Los resultados se pueden ver en la pestaña Actions de GitHub.
  
 **Pruebas del proyecto:**
  
-El proyecto tiene 19 pruebas automáticas que cubren distintas partes de la herramienta:
+El proyecto tiene 22 pruebas automáticas que cubren distintas partes de la herramienta:
  
-- **5 pruebas:** comprueban el funcionamiento del asistente y sus medidas de seguridad.
+- **8 pruebas:** comprueban el funcionamiento del asistente y sus medidas de seguridad.
 - **4 pruebas:** comprueban la detección de anomalías.
 - **6 pruebas:** comprueban las rutas de la API, el chat y las métricas.
 - **4 pruebas:** comprueban que los datos se limpian correctamente.
@@ -241,9 +230,7 @@ Durante el desarrollo nos encontramos con algunos problemas que tuvimos que reso
 Durante el desarrollo tomamos varias decisiones para que la herramienta funcionara mejor:
  
 - **Guardar los datos de dos formas:** lo actual de los trenes vive en la memoria de la aplicación, mientras que los resúmenes se guardan en SQLite para poder consultar datos anteriores.
-- **Funcionamiento del asistente:** el asistente usa reglas para decidir qué información consultar. Cuando se usa IA, esta solo ayuda a redactar las respuestas. No puede ejecutar operaciones ni controlar trenes.
 - **Búsqueda de procedimientos:** la aplicación busca en los documentos del proyecto y muestra de qué documento y apartado sale cada resultado. Eso sí, si el usuario emplea palabras distintas a las de los documentos, puede costarle encontrar lo que busca.
-- **Colores y umbrales:** los umbrales de anomalías se pueden configurar, pero los colores del mapa están fijos en 15 y 30 minutos. Si cambiamos los umbrales, el color y la gravedad pueden dejar de coincidir. Habría que adaptar también el mapa para mantenerlos sincronizados.
 - **Facilidad de instalación:** usamos Docker Compose para levantar la aplicación, Prometheus y Grafana a la vez, sin tener que configurar cada servicio por separado.
  
 **Infraestructura como código (IaC):**
