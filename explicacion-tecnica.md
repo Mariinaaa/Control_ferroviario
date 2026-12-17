@@ -81,7 +81,13 @@ Si la aplicación acaba de arrancar y todavía no ha recibido datos nuevos, la i
  
 ### Tecnologías utilizadas
  
-Usamos **Python y FastAPI** para procesar los datos y servir la API, **Leaflet y OpenStreetMap** para el mapa, y **TF-IDF** para recuperar procedimientos en local. El asistente puede usar un modelo compatible con APIs de OpenAI, incluyendo Ollama. Para monitorización usamos Prometheus y Grafana, y Docker Compose reúne todos los servicios. Las pruebas con pytest se ejecutan en GitHub Actions, que también comprueba la construcción de la imagen Docker.
+- **FastAPI:** crea la API que usa la página y el asistente. Nos permite definir las rutas y trabajar con JSON de forma sencilla. Podríamos usar Flask, pero necesitaríamos adaptar la API.
+- **Leaflet y OpenStreetMap:** muestran los trenes en un mapa interactivo sin tener que hacerlo desde cero. Otra opción sería Google Maps, teniendo en cuenta sus condiciones y posibles costes. Sin el mapa, los datos se consultarían principalmente en tablas.
+- **TF-IDF:** busca en los siete documentos de procedimientos. Es sencillo para una colección pequeña y funciona sin modelos de embeddings. Estos podrían reconocer mejor palabras distintas, pero añadirían complejidad. Sin el buscador, el asistente no podría recuperar y citar los fragmentos de la misma manera.
+- **Ollama:** permite usar un modelo local para elegir herramientas y redactar respuestas. También se puede conectar una API externa compatible, aunque dependeríamos de otro servicio y de sus posibles costes. Sin modelo, el asistente sigue funcionando con reglas, pero es menos flexible. En CPU, Ollama puede tardar en responder.
+- **Prometheus y Grafana:** recogen y muestran métricas de la aplicación y los trenes. Podríamos revisar solo los registros, pero sería más difícil ver cómo evolucionan los datos. Sin ellos tendríamos menos información sobre el funcionamiento del sistema.
+- **Docker Compose:** arranca la aplicación, Prometheus y Grafana juntos. También se pueden instalar por separado, pero hay que configurarlos y conectarlos manualmente.
+- **pytest y GitHub Actions:** pytest comprueba partes de la aplicación y el workflow está configurado para ejecutar las pruebas y construir la imagen Docker. Sin ellos habría que hacer más comprobaciones a mano.
  
 ## 4. Detección de anomalías
  
@@ -224,6 +230,10 @@ Durante el desarrollo nos encontramos con algunos problemas que tuvimos que reso
  
 - **Conexión con RadarDeTrenes:** al principio, la API devolvía un error 403 porque no identificaba bien a la aplicación. Lo solucionamos configurando una cabecera `User-Agent`, que sirve para identificar al cliente que hace las peticiones.
 - **Configuración de las pruebas:** en `pytest.ini` añadimos `pythonpath = .` para que Python encuentre los módulos del proyecto al lanzar las pruebas. No hemos podido consultar el registro de la primera ejecución de GitHub Actions, así que no podemos precisar cuál fue el error.
+- **Tiempo de respuesta del modelo:** Ollama puede tardar en CPU. Por eso se puede ajustar `LLM_TIMEOUT_S`, que por defecto es de 120 segundos. Si el modelo falla, el asistente puede recurrir a las reglas.
+- **Selección de herramientas:** antes el asistente elegía las herramientas mediante reglas. Ahora el modelo también puede elegirlas de una lista permitida, con un máximo de tres pasos. Si falla, se usan las reglas.
+- **Seguridad:** una misma orden se puede escribir de muchas formas. Los filtros intentan bloquear peticiones para actuar sobre la red, pero conviene seguir probándolos con distintas expresiones.
+- **Puerto ocupado:** si el puerto 8000 ya está en uso, hay que liberar el puerto o configurar otro antes de arrancar la aplicación.
  
 **Decisiones de diseño:**
  
