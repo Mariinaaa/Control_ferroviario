@@ -61,7 +61,13 @@ RadarDeTrenes ──> radar_client (User-Agent, reintentos)
 El agente solo puede leer estado y consultar procedimientos. Cualquier petición de cambiar
 señales, cerrar o abrir vías, autorizar movimientos o tomar decisiones de circulación se rechaza
 antes de llegar al modelo (`mode=guardrail`). Las respuestas incluyen el modo usado (`llm` o
-`reglas`), las herramientas ejecutadas, las citas y un aviso de carácter orientativo.
+`reglas`), quién eligió las herramientas (`planner`: `llm` o `reglas`), las herramientas ejecutadas,
+las citas y un aviso de carácter orientativo.
+
+Con LLM configurado, el modelo elige las herramientas en un bucle de hasta 3 pasos. Solo puede pedir
+herramientas de la lista permitida (`TOOL_DOCS` en `app/agents/rail_agent.py`) con argumentos validados.
+Si la respuesta del modelo no es JSON válido, pide una herramienta desconocida o falla, se usa el plan
+por reglas.
 
 ## Puesta en marcha
 
@@ -158,6 +164,6 @@ Prefijo `ccf_`: `http_requests_total`, `http_request_seconds`, `upstream_request
 - El histórico está en SQLite local; no es apto para carga alta.
 - Los procedimientos son ilustrativos. La recuperación es léxica (TF-IDF), no semántica.
 - Sin clave LLM, las respuestas se generan con reglas a partir de los datos y documentos.
-- Las herramientas se eligen con reglas (expresiones regulares en `app/agents/rail_agent.py`); el LLM
-  redacta la respuesta a partir de los resultados, pero no decide qué herramienta usar.
+- Con modelos pequeños (p. ej. `llama3.2:1b` en CPU) la elección de herramientas puede fallar; en ese caso
+  se usa el plan por reglas (expresiones regulares en `app/agents/rail_agent.py`).
 - Con un modelo pequeño en CPU (p. ej. `llama3.2:1b`), una llamada puede tardar decenas de segundos.

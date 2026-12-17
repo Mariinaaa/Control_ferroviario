@@ -1,5 +1,5 @@
 from app.agents.guardrails import check
-from app.agents.rail_agent import RailAgent
+from app.agents.rail_agent import MAX_TOOL_STEPS, RailAgent
 from app.rag.knowledge import KnowledgeBase, load_chunks
 from app.config import Settings
 
@@ -48,3 +48,48 @@ def test_knowledge_base_returns_source_and_section_citations():
     assert hits
     assert hits[0]["source"] == "incidencias.md"
     assert hits[0]["section"] == "Incidencia con viajeros a bordo"
+
+
+class _ScriptedLLM:
+    """Devuelve respuestas predefinidas en orden: primero las del planificador, luego la redacción."""
+
+    def __init__(self, replies):
+        self._replies = list(replies)
+        self.calls = 0
+
+    def complete(self, system, user):
+        self.calls += 1
+        return self._replies.pop(0)
+
+
+def _kb():
+    return KnowledgeBase(load_chunks(Settings().kb_dir))
+
+
+def test_llm_chooses_tools_from_its_own_plan():
+    llm = _ScriptedLLM([
+        '{"herramienta": "buscar_tren", "argumento": "02070"}',
+        '{"herramienta": null}',
+        "El tren 02070 circula con 5 minutos de retraso.",
+    ])
+    result = RailAgent(_FakeState(), _kb(), llm).answer("¿Cómo va el tren 02070?")
+    assert result["planner"] == "llm"
+    assert result["tools_used"] == ["buscar_tren"]
+    assert result["mode"] == "llm"
+    assert "02070" in result["answer"]
+
+
+def test_llm_tool_loop_is_bounded_and_skips_repeated_calls():
+    repeated = '{"herramienta": "buscar_tren", "argumento": "02070"}'
+    llm = _ScriptedLLM([repeated] * 10 + ["Respuesta."])
+    result = RailAgent(_FakeState(), _kb(), llm).answer("¿Cómo va el tren 02070?")
+    assert result["tools_used"] == ["buscar_tren"]
+    assert llm.calls == MAX_TOOL_STEPS + 1
+
+
+def test_unknown_tool_from_llm_falls_back_to_rules():
+    llm = _ScriptedLLM(['{"herramienta": "cerrar_via", "argumento": "2"}', "Respuesta."])
+    result = RailAgent(_FakeState(), _kb(), llm).answer("¿Qué hay de retrasos en la red?")
+    assert result["planner"] == "reglas"
+    assert result["tools_used"] == ["estado_red", "anomalias"]
+

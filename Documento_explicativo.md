@@ -6,7 +6,7 @@ Este proyecto sirve para ver cómo están funcionando los trenes de larga distan
  
 También permite ver información de algunas estaciones y hacer preguntas sobre los trenes, sus rutas (por ejemplo, Madrid-Sevilla), posibles retrasos o incidencias.
  
-El proyecto toma como punto de partida la idea de Trenes.pro de consultar la situación de los trenes en un mapa. A partir de esa referencia, desarrolla una herramienta propia que obtiene los datos de RadarDeTrenes, no de Trenes.pro, y que también incluye información de estaciones y avisos, detección de anomalías, un asistente y herramientas de monitorización. Los procedimientos que aparecen son ejemplos para explicar cómo funciona la herramienta. No son instrucciones oficiales de Renfe o Adif.
+El proyecto toma como punto de partida la idea de Trenes.pro de consultar la situación de los trenes en un mapa. A partir de esa idea como referencia, he desarrollado una herramienta propia que obtiene los datos de RadarDeTrenes, no de Trenes.pro, y que también incluye información de estaciones y avisos, detección de anomalías, un asistente y herramientas de monitorización. Los procedimientos que aparecen son ejemplos para explicar cómo funciona la herramienta. No son instrucciones oficiales de Renfe o Adif.
 
 El mapa representa los retrasos con colores. La aplicación no muestra un tablero de llegadas con demora: el de estaciones solo contiene salidas. Tampoco consulta una fuente de incidencias de Adif por separado; muestra los avisos recibidos de RadarDeTrenes.
  
@@ -48,21 +48,21 @@ La herramienta utiliza dos formas de guardar los datos:
  
 La base de datos no guarda todas las posiciones individuales de los trenes. Además, cuando se inicia la aplicación, la memoria empieza vacía y se vuelve a llenar al recibir nuevos datos.
  
-Se utiliza SQLite porque permite guardar información en un archivo sin necesidad de instalar un servidor de base de datos. Es una opción sencilla para un proyecto pequeño. Si la aplicación creciera, se podría utilizar PostgreSQL.
+Se utiliza SQLite porque permite guardar información en un archivo sin necesidad de instalar un servidor de base de datos. Para el tamaño actual del proyecto veo SQLite suficiente. Si en el futuro la aplicación necesitara gestionar más información, se podría pasar a PostgreSQL.
  
 **¿Por qué se utiliza RadarDeTrenes?**
  
-Se ha elegido RadarDeTrenes porque reúne en una misma API los datos que necesita el proyecto: posiciones de trenes, tableros de estaciones y avisos. Además, permite acceder a ellos sin necesidad de una clave o registro.
+He utilizado RadarDeTrenes porque ofrece en una misma API los datos necesarios para el proyecto: posiciones de trenes, tableros de estaciones y avisos. Además, permite acceder a ellos sin necesidad de una clave o registro.
  
-Renfe Data también ofrece datos abiertos oficiales, pero habría que conectar y adaptar sus diferentes conjuntos de datos. En este proyecto se ha optado por RadarDeTrenes para simplificar esa conexión.
+Otra opción sería utilizar Renfe Data, aunque para este proyecto habría que conectar varias fuentes y adaptar sus datos. En este proyecto se ha optado por RadarDeTrenes para simplificar esa conexión.
 
 La aplicación tampoco consulta Trenalia. Se ha concentrado la integración en RadarDeTrenes para obtener las posiciones, las salidas y los avisos desde una sola API; añadir otras fuentes queda como posible ampliación.
  
-Para evitar peticiones innecesarias, la aplicación actualiza los datos con los intervalos indicados y reintenta las consultas ante errores de conexión, respuestas 429 o errores 5xx. Antes de reutilizar los datos, convendría consultar las condiciones de uso y atribución de RadarDeTrenes y de las fuentes originales.
+La aplicación respeta los intervalos de actualización indicados y vuelve a intentar las consultas cuando se producen errores de conexión, respuestas 429 o errores 5xx. Antes de reutilizar los datos, convendría consultar las condiciones de uso y atribución de RadarDeTrenes y de las fuentes originales.
  
 ## 3. Cómo está organizada la herramienta y cómo funciona su API
  
-La herramienta tiene una tarea que funciona automáticamente en segundo plano. Esta tarea se conecta a RadarDeTrenes, recoge los datos, los revisa y los guarda para que puedan utilizarse después.
+Hay una tarea que se ejecuta en segundo plano y se encarga de actualizar los datos. Esta tarea se conecta a RadarDeTrenes, recoge los datos, los revisa y los guarda para que puedan utilizarse después.
  
 La página web y el asistente consultan la información guardada en la propia aplicación, sin conectarse directamente a RadarDeTrenes.
  
@@ -91,13 +91,13 @@ Si la aplicación acaba de iniciarse y todavía no ha recibido datos nuevos, la 
  
 ### Tecnologías utilizadas
  
-- **Python:** es el lenguaje principal de la aplicación. Se utiliza para obtener y procesar los datos, servir la API y ejecutar el asistente; permite reunir estas tareas con las bibliotecas utilizadas en el proyecto.
-- **FastAPI:** se utiliza para crear las rutas que permiten acceder a la información. Se ha elegido porque funciona con Python, permite comprobar los datos recibidos y facilita la creación de la API.
-- **Leaflet:** permite mostrar los trenes en un mapa utilizando OpenStreetMap. Se ha elegido porque es sencillo y permite mostrar las posiciones sin tener que crear un sistema de mapas propio.
-- **TF-IDF:** permite buscar información en los documentos del proyecto y encontrar los textos más relacionados con las preguntas. Se ha elegido porque permite realizar búsquedas de forma local, sin necesitar otro servicio externo.
-- **Cliente compatible con OpenAI y Ollama:** el cliente HTTP de `app/agents/llm.py` permite conectar el asistente con una API de modelos compatible, como Ollama. Esta opción permite usar un modelo local para redactar respuestas; el cliente configura un tiempo de espera de 20 segundos y, si falla, el asistente recurre a sus reglas.
+- **Python:** es el lenguaje principal de la aplicación. Se utiliza para obtener y procesar los datos, servir la API y ejecutar el asistente; se encarga de estas tareas utilizando las bibliotecas del proyecto.
+- **FastAPI:** se utiliza para crear las rutas que permiten acceder a la información. He utilizado FastAPI porque se integra con Python y facilita la creación de las rutas y la validación de los datos.
+- **Leaflet:** permite mostrar los trenes en un mapa utilizando OpenStreetMap. He utilizado Leaflet para mostrar las posiciones de los trenes sobre un mapa de OpenStreetMap.
+- **TF-IDF:** permite buscar información en los documentos del proyecto y encontrar los textos más relacionados con las preguntas. Con TF-IDF se pueden buscar los textos más relacionados con cada pregunta directamente desde la aplicación, sin recurrir a servicios externos.
+- **Cliente compatible con OpenAI y Ollama:** el cliente HTTP de `app/agents/llm.py` permite conectar el asistente con una API de modelos compatible, como Ollama. Esta opción permite usar un modelo local para redactar respuestas; el tiempo de espera se configura mediante la variable `LLM_TIMEOUT_S`, cuyo valor por defecto es de 120 segundos. Si el LLM falla o supera el tiempo de espera, el asistente recurre a sus propias reglas.
 - **Prometheus y Grafana:** permiten controlar el funcionamiento de la aplicación y mostrar los resultados mediante gráficos. Se han elegido porque trabajan juntos y permiten ver fácilmente los datos y posibles errores.
-- **Docker y Docker Compose:** Docker ejecuta la aplicación en un contenedor y Compose define la aplicación, Prometheus y Grafana como servicios. Se utilizan para poder iniciar los tres juntos con un solo comando y mantener su configuración en el proyecto.
+- **Docker y Docker Compose:** Docker ejecuta la aplicación en un contenedor y Compose define la aplicación, Prometheus y Grafana como servicios. Así puedo iniciar los tres servicios con un solo comando y tener su configuración guardada en el proyecto.
 - **pytest y GitHub Actions:** pytest ejecuta las pruebas automáticas y GitHub Actions las ejecuta en cada `push` o solicitud de extracción, antes de comprobar la construcción de la imagen Docker. Esto permite detectar errores y verificar la imagen de forma automática.
  
 ## 4. Detección de anomalías
@@ -130,7 +130,7 @@ Este asistente puede: consultar el estado de los trenes y las anomalías, buscar
  
 **¿Cómo funciona el asistente?**
  
-Primero, analiza la pregunta y decide qué información necesita consultar. Después, utiliza las herramientas disponibles para buscar los datos y prepara una respuesta.
+Cuando recibe una pregunta, el asistente comprueba qué información necesita, consulta los datos correspondientes y prepara la respuesta.
  
 Si está conectado a un modelo de inteligencia artificial, este ayuda a redactar la respuesta utilizando la información obtenida. Si la inteligencia artificial falla, el asistente puede responder igualmente utilizando sus propias reglas.
  
@@ -138,7 +138,7 @@ Las reglas deciden qué herramientas se pueden utilizar; la inteligencia artific
  
 **Medidas de seguridad:**
  
-El asistente tiene varias medidas para evitar usos incorrectos:
+Para evitar determinados usos, el asistente cuenta con estas restricciones:
  
 - No permite preguntas de más de 500 caracteres.
 - No acepta órdenes para modificar el funcionamiento de los trenes, como cambiar señales o vías.
@@ -166,7 +166,7 @@ Estos procedimientos son ejemplos orientativos y no documentos oficiales de Renf
  
 ## 7. Interfaz web
  
-La herramienta tiene una página web donde se puede consultar toda la información de los trenes de forma sencilla.
+Desde la página web se puede consultar la información de los trenes y acceder a las distintas funciones del proyecto.
  
 En la página se pueden ver:
  
@@ -254,7 +254,7 @@ Durante el desarrollo del proyecto aparecieron algunas dificultades que fue nece
  
 **Decisiones de diseño:**
  
-Durante el desarrollo se tomaron varias decisiones para mejorar el funcionamiento de la herramienta:
+También tuve que decidir cómo organizar algunas partes del proyecto y cómo resolver ciertos aspectos de su funcionamiento:
  
 - **Guardar los datos de dos formas:** la información actual de los trenes se guarda en la memoria de la aplicación, mientras que los resúmenes se almacenan en SQLite para poder consultar datos anteriores.
 - **Funcionamiento del asistente:** el asistente utiliza unas reglas para decidir qué información consultar. Si se utiliza inteligencia artificial, esta solo ayuda a redactar las respuestas, pero no puede realizar operaciones ni controlar los trenes.
